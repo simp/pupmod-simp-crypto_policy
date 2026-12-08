@@ -1,3 +1,19 @@
+* Tue Dec 08 2026 Steven Pritchard <steve@sicura.us> - 4.0.0
+- BREAKING CHANGE: on a host in FIPS mode, sub-policies are now applied on
+  top of the `FIPS` base policy instead of being dropped. `DEFAULT:OSPP`, or
+  `FIPS` with `subpolicies` or `custom_subpolicies`, now becomes `FIPS:OSPP`
+  and so on. `force_fips_override` is only needed to use a base policy other
+  than `FIPS`. Review any sub-policies set for FIPS hosts before upgrading.
+- On a host in FIPS mode, a bare `include crypto_policy` keeps the current
+  policy when it is FIPS-based (for example `FIPS:PQ` set at installation)
+  instead of resetting it to `FIPS`
+- Add `crypto_policy::post_quantum` to turn the post-quantum algorithms in the
+  system policy on or off with one setting on every release: it adds or
+  removes the `PQ` sub-policy on EL9 and `NO-PQ` on EL10
+- The `crypto_policy_state` fact reports the sub-policies in effect
+  (`sub_policies`) and whether the applied policy includes post-quantum key
+  exchange (`post_quantum`)
+
 * Thu Nov 05 2026 Steven Pritchard <steve@sicura.us> - 3.2.2
 - Fixed an OpenVox 9 (OpenFact 6) deprecation warning from the
   `crypto_policy_state` fact by using `Facter::Core::Execution.which` instead

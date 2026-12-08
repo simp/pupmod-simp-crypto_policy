@@ -447,4 +447,137 @@ describe 'crypto_policy' do
       it { is_expected.to compile.with_all_deps }
     end
   end
+  context 'FIPS hosts and post-quantum algorithms' do
+    let(:os_facts) { on_supported_os.values.first }
+    let(:fips_enabled) { false }
+    let(:global_policy) { 'DEFAULT' }
+    let(:sub_policies_available) { ['AD-SUPPORT', 'OSPP'] }
+    let(:facts) do
+      os_facts.merge(
+        crypto_policy_state: {
+          'global_policy'             => global_policy,
+          'global_policy_applied'     => true,
+          'global_policies_available' => ['DEFAULT', 'FIPS', 'LEGACY', 'FUTURE'],
+          'sub_policies_available'    => sub_policies_available,
+        },
+        fips_enabled: fips_enabled,
+      )
+    end
+
+    def expect_policy(policy)
+      is_expected.to compile.with_all_deps
+      is_expected.to create_file('/etc/crypto-policies/config').with_content("#{policy}\n")
+      is_expected.to create_exec('update global crypto policy').with_command("/usr/bin/update-crypto-policies --set #{policy}")
+    end
+
+    context 'on a FIPS host' do
+      let(:fips_enabled) { true }
+
+      context 'whose current policy is not FIPS-based' do
+        it { expect_policy('FIPS') }
+      end
+
+      context 'whose current policy is FIPS with a sub-policy' do
+        let(:global_policy) { 'FIPS:OSPP' }
+
+        it('keeps it') { expect_policy('FIPS:OSPP') }
+      end
+
+      context 'with sub-policies in ensure' do
+        let(:params) { { ensure: 'DEFAULT:OSPP' } }
+
+        it('keeps them on the FIPS base policy') { expect_policy('FIPS:OSPP') }
+      end
+
+      context 'with sub-policies in subpolicies' do
+        let(:params) { { ensure: 'FIPS', subpolicies: ['AD-SUPPORT'] } }
+
+        it { expect_policy('FIPS:AD-SUPPORT') }
+      end
+
+      context 'with force_fips_override' do
+        let(:params) { { ensure: 'DEFAULT:OSPP', force_fips_override: true } }
+
+        it { expect_policy('DEFAULT:OSPP') }
+      end
+
+      context 'with an unknown sub-policy' do
+        let(:params) { { ensure: 'FIPS', subpolicies: ['BOGUS'] } }
+
+        it { is_expected.to compile.and_raise_error(%r{unknown sub_policies \(BOGUS\)}) }
+      end
+    end
+
+    context 'on a release where PQ is opt-in (EL9)' do
+      let(:sub_policies_available) { ['AD-SUPPORT', 'OSPP', 'PQ'] }
+
+      context 'with post_quantum unset' do
+        let(:params) { { subpolicies: ['PQ'] } }
+
+        it('leaves the requested sub-policies alone') { expect_policy('DEFAULT:PQ') }
+      end
+
+      context 'with post_quantum => true' do
+        let(:params) { { post_quantum: true } }
+
+        it { expect_policy('DEFAULT:PQ') }
+
+        context 'on a FIPS host' do
+          let(:fips_enabled) { true }
+
+          it { expect_policy('FIPS:PQ') }
+        end
+      end
+
+      context 'with post_quantum => false' do
+        let(:global_policy) { 'DEFAULT:OSPP:PQ' }
+        let(:params) { { post_quantum: false } }
+
+        it('removes PQ') { expect_policy('DEFAULT:OSPP') }
+      end
+    end
+
+    context 'on a release where PQ is opt-out (EL10)' do
+      let(:sub_policies_available) { ['AD-SUPPORT', 'NO-PQ', 'OSPP', 'TEST-PQ'] }
+
+      context 'with post_quantum => true' do
+        let(:global_policy) { 'DEFAULT:NO-PQ' }
+        let(:params) { { post_quantum: true } }
+
+        it('removes NO-PQ') { expect_policy('DEFAULT') }
+      end
+
+      context 'with post_quantum => false' do
+        let(:params) { { post_quantum: false } }
+
+        it { expect_policy('DEFAULT:NO-PQ') }
+
+        context 'on a FIPS host' do
+          let(:fips_enabled) { true }
+
+          it { expect_policy('FIPS:NO-PQ') }
+        end
+
+        context 'and PQ requested in ensure' do
+          let(:params) { { ensure: 'DEFAULT:PQ', post_quantum: false } }
+
+          it('lets post_quantum win') { expect_policy('DEFAULT:NO-PQ') }
+        end
+      end
+    end
+
+    context 'on a release with no post-quantum algorithms (EL8)' do
+      context 'with post_quantum => true' do
+        let(:params) { { post_quantum: true } }
+
+        it('changes nothing') { expect_policy('DEFAULT') }
+      end
+
+      context 'with post_quantum => false' do
+        let(:params) { { post_quantum: false } }
+
+        it('changes nothing') { expect_policy('DEFAULT') }
+      end
+    end
+  end
 end

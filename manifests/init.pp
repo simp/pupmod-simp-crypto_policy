@@ -5,6 +5,13 @@
 #   however, it is recommended to use the `subpolicies` parameter for clarity or specify your own
 #   in `custom_subpolicies`.
 #
+#   * Defaults to the policy currently set on the system. On a host in FIPS
+#     mode whose current policy isn't FIPS-based, it defaults to `FIPS`.
+#
+#   * On a host in FIPS mode, the base policy is always `FIPS` unless
+#     `force_fips_override` is set, but sub-policies are kept: `DEFAULT:OSPP`
+#     becomes `FIPS:OSPP`.
+#
 #   * Will be checked against `$facts['crypto_policy_state']['global_policies_available']`
 #     and `$facts['crypto_policy_state']['sub_policies_available']`for validity
 #
@@ -39,10 +46,28 @@
 #     instead.
 #
 # @param force_fips_override
-#   Set this to indicate that you wish to force the system into the mode
-#   specified by `$ensure` even if the system is in FIPS mode
+#   Set this to indicate that you wish to force the system into the base
+#   policy specified by `$ensure` (for example `DEFAULT`) even if the system
+#   is in FIPS mode. Sub-policies are applied on FIPS hosts without it.
 #
 #   * WARNING: This may break all crypto on your system
+#
+# @param post_quantum
+#   Turn the post-quantum algorithms in the system crypto policy (ML-KEM hybrid
+#   key exchange and ML-DSA signatures) on or off, whichever way the OS
+#   release provides them:
+#
+#   * `undef` (the default): leave the release's default alone.
+#   * `true`: add the `PQ` sub-policy where the release has one (EL9), and
+#     remove `NO-PQ` where that is how the release turns them off (EL10).
+#   * `false`: remove `PQ`, and add `NO-PQ` where the release has it.
+#
+#   This takes precedence over `PQ` or `NO-PQ` in `ensure` or `subpolicies`.
+#   On a release with no post-quantum algorithms (EL8), `true` logs a warning
+#   and changes nothing, and `false` changes nothing.
+#
+#   The `post_quantum` key of the `crypto_policy_state` fact reports whether
+#   they are in effect.
 #
 # @param manage_installation
 #   Enables management of the system installation via the `crypto_policy::install` class
@@ -50,18 +75,22 @@
 # @author https://github.com/simp/pupmod-simp-crypto_policy/graphs/contributors
 #
 class crypto_policy (
-  String        $ensure              = $facts['fips_enabled'] ? {
-    true    => 'FIPS',
+  String            $ensure              = $facts['fips_enabled'] ? {
+    true    => (String($facts.dig('crypto_policy_state','global_policy')) =~ /\AFIPS(:|\z)/ ? {
+        true    => $facts.dig('crypto_policy_state','global_policy'),
+        default => 'FIPS',
+    }),
     default => ($facts.dig('crypto_policy_state','global_policy') ? {
         undef   => 'DEFAULT',
         default => $facts.dig('crypto_policy_state','global_policy'),
     })
   },
-  Array[String] $subpolicies         = [],
-  Hash          $custom_subpolicies  = {},
-  Boolean       $validate_policy     = true,
-  Boolean       $force_fips_override = false,
-  Boolean       $manage_installation = true
+  Array[String]     $subpolicies         = [],
+  Hash              $custom_subpolicies  = {},
+  Boolean           $validate_policy     = true,
+  Boolean           $force_fips_override = false,
+  Boolean           $manage_installation = true,
+  Optional[Boolean] $post_quantum        = undef
 ) {
   if $manage_installation {
     include crypto_policy::install
@@ -86,25 +115,55 @@ class crypto_policy (
   }
 
   # Collect all sub policies specified in the ensure parameter plus those in the subpolicies parameter and managed in custom_subpolicies
-  $_sub_policies = unique($_policy_components.delete($_policy_components[0]) + $subpolicies + $_enforced_sub_policies.keys)
+  $_requested_sub_policies = unique($_policy_components.delete($_policy_components[0]) + $subpolicies + $_enforced_sub_policies.keys)
+
+  # Post-quantum algorithms are opt-in on some releases (a `PQ` sub-policy)
+  # and opt-out on others (a `NO-PQ` sub-policy)
+  $_available_for_pq = $facts.dig('crypto_policy_state', 'sub_policies_available') ? {
+    Array   => $facts.dig('crypto_policy_state', 'sub_policies_available'),
+    default => [],
+  }
+  if $post_quantum == undef {
+    $_sub_policies = $_requested_sub_policies
+  }
+  else {
+    $_pq_opt_out = 'NO-PQ' in $_available_for_pq
+    $_pq_opt_in = !$_pq_opt_out and ('PQ' in $_available_for_pq)
+    $_without_pq = $_requested_sub_policies - ['PQ', 'NO-PQ']
+
+    if $post_quantum {
+      if $_pq_opt_in {
+        $_sub_policies = $_without_pq + ['PQ']
+      }
+      else {
+        unless $_pq_opt_out {
+          warning("${module_name}::post_quantum is true, but this system's crypto policies have no post-quantum algorithms")
+        }
+        $_sub_policies = $_without_pq
+      }
+    }
+    elsif $_pq_opt_out {
+      $_sub_policies = $_without_pq + ['NO-PQ']
+    }
+    else {
+      $_sub_policies = $_without_pq
+    }
+  }
 
   $_collected_subpolicies = $_sub_policies ? {
     []      => '',
     default => ":${_sub_policies.join(':')}",
   }
 
-  # FIPS systems should always switch to FIPS mode
-  if $facts['fips_enabled'] {
-    if $force_fips_override {
-      $_ensure = "${_global_policy}${_collected_subpolicies}"
-    }
-    else {
-      $_ensure = 'FIPS'
-    }
+  # FIPS systems always use the FIPS base policy unless overridden; their
+  # sub-policies still apply
+  if $facts['fips_enabled'] and !$force_fips_override {
+    $_effective_global_policy = 'FIPS'
   }
   else {
-    $_ensure = "${_global_policy}${_collected_subpolicies}"
+    $_effective_global_policy = $_global_policy
   }
+  $_ensure = "${_effective_global_policy}${_collected_subpolicies}"
 
   $global_policies_available = $facts.dig('crypto_policy_state', 'global_policies_available')
   # Add any custom subpolicies to the available sub policies in case they haven't been picked up by facter yet
@@ -126,7 +185,7 @@ class crypto_policy (
     # set $validate_policy to false and let update-crypto-policies do the
     # checking at apply time instead.
     if $validate_policy {
-      unless $_global_policy in $global_policies_available {
+      unless $_effective_global_policy in $global_policies_available {
         $_available_policies = join($global_policies_available,"', '")
 
         if $ensure == $_ensure {
