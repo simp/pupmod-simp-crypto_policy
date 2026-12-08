@@ -45,6 +45,7 @@ The following parameters are available in the `crypto_policy` class:
 * [`custom_subpolicies`](#-crypto_policy--custom_subpolicies)
 * [`validate_policy`](#-crypto_policy--validate_policy)
 * [`force_fips_override`](#-crypto_policy--force_fips_override)
+* [`post_quantum`](#-crypto_policy--post_quantum)
 * [`manage_installation`](#-crypto_policy--manage_installation)
 
 ##### <a name="-crypto_policy--ensure"></a>`ensure`
@@ -55,6 +56,13 @@ The global system crypto policy to enforce (DEFAULT, FIPS, etc). You may specify
 however, it is recommended to use the `subpolicies` parameter for clarity or specify your own
 in `custom_subpolicies`.
 
+* Defaults to the policy currently set on the system. On a host in FIPS
+  mode whose current policy isn't FIPS-based, it defaults to `FIPS`.
+
+* On a host in FIPS mode, the base policy is always `FIPS` unless
+  `force_fips_override` is set, but sub-policies are kept: `DEFAULT:OSPP`
+  becomes `FIPS:OSPP`.
+
 * Will be checked against `$facts['crypto_policy_state']['global_policies_available']`
   and `$facts['crypto_policy_state']['sub_policies_available']`for validity
 
@@ -62,7 +70,10 @@ Default value:
 
 ```puppet
 $facts['fips_enabled'] ? {
-    true    => 'FIPS',
+    true    => (String($facts.dig('crypto_policy_state','global_policy')) =~ /\AFIPS(:|\z)/ ? {
+        true    => $facts.dig('crypto_policy_state','global_policy'),
+        default => 'FIPS',
+    }),
     default => ($facts.dig('crypto_policy_state','global_policy') ? {
         undef   => 'DEFAULT',
         default => $facts.dig('crypto_policy_state','global_policy')
@@ -110,12 +121,35 @@ Default value: `true`
 
 Data type: `Boolean`
 
-Set this to indicate that you wish to force the system into the mode
-specified by `$ensure` even if the system is in FIPS mode
+Set this to indicate that you wish to force the system into the base
+policy specified by `$ensure` (for example `DEFAULT`) even if the system
+is in FIPS mode. Sub-policies are applied on FIPS hosts without it.
 
 * WARNING: This may break all crypto on your system
 
 Default value: `false`
+
+##### <a name="-crypto_policy--post_quantum"></a>`post_quantum`
+
+Data type: `Optional[Boolean]`
+
+Turn the post-quantum algorithms in the system crypto policy (ML-KEM hybrid
+key exchange and ML-DSA signatures) on or off, whichever way the OS
+release provides them:
+
+* `undef` (the default): leave the release's default alone.
+* `true`: add the `PQ` sub-policy where the release has one (EL9), and
+  remove `NO-PQ` where that is how the release turns them off (EL10).
+* `false`: remove `PQ`, and add `NO-PQ` where the release has it.
+
+This takes precedence over `PQ` or `NO-PQ` in `ensure` or `subpolicies`.
+On a release with no post-quantum algorithms (EL8), `true` logs a warning
+and changes nothing, and `false` changes nothing.
+
+The `post_quantum` key of the `crypto_policy_state` fact reports whether
+they are in effect.
+
+Default value: `undef`
 
 ##### <a name="-crypto_policy--manage_installation"></a>`manage_installation`
 

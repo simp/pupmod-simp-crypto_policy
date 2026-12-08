@@ -46,6 +46,37 @@ Applications may opt-in, or out, of usage by following the steps outlined in
 
     class { 'crypto_policy': }
 
+With no parameters set, the class keeps the policy currently set on the host.
+On a host in FIPS mode it enforces a FIPS-based policy.
+
+### FIPS mode
+
+On a host in FIPS mode (the `fips_enabled` fact is true), the base policy is
+always `FIPS` unless `force_fips_override` is set. Sub-policies still apply,
+so this applies `FIPS:OSPP`:
+
+```yaml
+crypto_policy::ensure: 'DEFAULT:OSPP'
+```
+
+### Post-quantum algorithms
+
+EL9 ships the post-quantum algorithms (ML-KEM hybrid key exchange and ML-DSA)
+off, with a `PQ` sub-policy to turn them on. EL10 ships them on, with a
+`NO-PQ` sub-policy to turn them off. EL8 doesn't have them. To set this the
+same way on every release:
+
+```yaml
+crypto_policy::post_quantum: true   # or false
+```
+
+Leave it unset to keep each release's default. The
+`crypto_policy_state.post_quantum` fact reports whether the policy last
+applied includes post-quantum key exchange.
+
+Services that SIMP configures with their own cipher or key-exchange lists,
+instead of the system policy, don't get these algorithms from the policy.
+
 ## Reference
 
 See [REFERENCE.md](./REFERENCE.md) for the full module reference.
